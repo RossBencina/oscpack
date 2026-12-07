@@ -234,7 +234,18 @@ protected:
             std::cout << "error while parsing message: "
                         << m.AddressPattern() << ": " << e.what() << "\n";
         }
-    }    
+    }
+
+public:
+    virtual void ProcessPacket( const char *data, int size,
+            const IpEndpointName& remoteEndpoint )
+    {
+        try {
+            OscPacketListener::ProcessPacket( data, size, remoteEndpoint );
+        }catch( Exception& e ){
+            std::cout << "error while parsing packet: " << e.what() << "\n";
+        }
+    }
 };
 
 

@@ -43,6 +43,8 @@
 #include "osc/OscReceivedElements.h"
 #include "osc/OscPrintReceivedElements.h"
 #include "osc/OscOutboundPacketStream.h"
+#include "osc/OscPacketListener.h"
+#include "ip/IpEndpointName.h"
 
 #if defined(__BORLANDC__) // workaround for BCB4 release build intrinsics bug
 namespace std {
@@ -436,11 +438,165 @@ void test3()
 }
 
 
+class DepthTestListener : public OscPacketListener{
+protected:
+    void ProcessMessage( const osc::ReceivedMessage& m,
+            const IpEndpointName& remoteEndpoint )
+    {
+        (void) m;
+        (void) remoteEndpoint;
+    }
+};
+
+// regression tests for malformed-input handling in the parse and
+// serialize paths (audit findings)
+void test4()
+{
+    int bufferSize = 1000;
+    char *buffer = AllocateAligned4( bufferSize );
+
+    // a message with no room for the blob size field must throw,
+    // not read out of bounds (regression: check was dead code)
+    {
+        const char s[] = "/a_blob\0,b\0\0"; // 12 bytes, no argument data
+        char *msg = NewMessageBuffer( s, sizeof(s)-1 );
+        bool exceptionThrown = false;
+        try{
+            ReceivedMessage m( ReceivedPacket( msg, sizeof(s)-1 ) );
+        }catch( Exception& ){
+            exceptionThrown = true;
+        }
+        assertEqual( exceptionThrown, true );
+    }
+
+    // a declared blob size exceeding the element size limit must
+    // throw, not wrap to zero during rounding
+    {
+        const char s[] = "/a_blob\0,b\0\0\xff\xff\xff\xff";
+        char *msg = NewMessageBuffer( s, sizeof(s)-1 );
+        bool exceptionThrown = false;
+        try{
+            ReceivedMessage m( ReceivedPacket( msg, sizeof(s)-1 ) );
+        }catch( Exception& ){
+            exceptionThrown = true;
+        }
+        assertEqual( exceptionThrown, true );
+    }
+
+    // a valid-range blob size that exceeds the message end must throw
+    {
+        const char s[] = "/a_blob\0,b\0\0\x7f\xff\xff\xf0";
+        char *msg = NewMessageBuffer( s, sizeof(s)-1 );
+        bool exceptionThrown = false;
+        try{
+            ReceivedMessage m( ReceivedPacket( msg, sizeof(s)-1 ) );
+        }catch( Exception& ){
+            exceptionThrown = true;
+        }
+        assertEqual( exceptionThrown, true );
+    }
+
+    // a bundle element declaring a wrap-around size must throw
+    // (regression: p += 4 + elementSize wrapped to 0 -> infinite loop)
+    {
+        const char s[] = "#bundle\0\0\0\0\0\0\0\0\x1\xff\xff\xff\xfc";
+        char *buf = NewMessageBuffer( s, sizeof(s)-1 );
+        bool exceptionThrown = false;
+        try{
+            ReceivedBundle b( ReceivedPacket( buf, sizeof(s)-1 ) );
+        }catch( Exception& ){
+            exceptionThrown = true;
+        }
+        assertEqual( exceptionThrown, true );
+    }
+
+    // a bundle element declaring a size beyond the buffer end must throw
+    {
+        const char s[] = "#bundle\0\0\0\0\0\0\0\0\x1\0\0\0\x40";
+        char *buf = NewMessageBuffer( s, sizeof(s)-1 );
+        bool exceptionThrown = false;
+        try{
+            ReceivedBundle b( ReceivedPacket( buf, sizeof(s)-1 ) );
+        }catch( Exception& ){
+            exceptionThrown = true;
+        }
+        assertEqual( exceptionThrown, true );
+    }
+
+    // bundles nested deeper than the recursion cap must throw
+    // rather than exhausting the stack
+    {
+        std::memset( buffer, 0x74, bufferSize );
+        OutboundPacketStream ps( buffer, bufferSize );
+        for( int i=0; i < 16; ++i )
+            ps << BeginBundle();
+        ps << BeginMessage( "/x" ) << EndMessage;
+        for( int i=0; i < 16; ++i )
+            ps << EndBundle;
+        assertEqual( ps.IsReady(), true );
+
+        DepthTestListener listener;
+        bool exceptionThrown = false;
+        try{
+            listener.ProcessPacket( ps.Data(), (int)ps.Size(), IpEndpointName() );
+        }catch( Exception& ){
+            exceptionThrown = true;
+        }
+        assertEqual( exceptionThrown, true );
+    }
+
+    // a negative blob size must throw rather than reach memcpy
+    {
+        char blobData[] = "abcd";
+        std::memset( buffer, 0x74, bufferSize );
+        OutboundPacketStream ps( buffer, bufferSize );
+        bool exceptionThrown = false;
+        try{
+            ps << BeginMessage( "/a_blob" )
+                << Blob( blobData, -1 )
+                << EndMessage;
+        }catch( Exception& ){
+            exceptionThrown = true;
+        }
+        assertEqual( exceptionThrown, true );
+    }
+
+    // a message packed to fill the stream buffer must not corrupt the type
+    // tags stored at the buffer end when the arguments are shifted to make
+    // room for the type tag slot
+    {
+        std::memset( buffer, 0x74, bufferSize );
+        OutboundPacketStream ps( buffer, bufferSize );
+
+        ps << BeginMessage( "/a" );
+        int argCount = 0;
+        try{
+            while( true ){
+                ps << (double)argCount;
+                ++argCount;
+            }
+        }catch( OutOfBufferMemoryException& ){}
+        ps << EndMessage;
+        assertEqual( ps.IsReady(), true );
+
+        ReceivedMessage m( ReceivedPacket( ps.Data(), ps.Size() ) );
+        int receivedCount = 0;
+        for( ReceivedMessage::const_iterator i = m.ArgumentsBegin();
+                i != m.ArgumentsEnd(); ++i, ++receivedCount ){
+            assertEqual( i->IsDouble(), true );
+            assertEqual( i->AsDoubleUnchecked(), (double)receivedCount );
+        }
+        assertEqual( receivedCount, argCount );
+    }
+}
+
+
 void RunUnitTests()
 {
     test1();
     test2();
     test3();
+    test4();
     PrintTestSummary();
 }
 

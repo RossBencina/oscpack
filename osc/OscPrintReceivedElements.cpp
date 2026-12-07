@@ -127,11 +127,13 @@ std::ostream& operator<<( std::ostream & os,
                         (unsigned long)( arg.AsTimeTagUnchecked() >> 32 );
 
                 const char *timeString = std::ctime( &t );
-                size_t len = std::strlen( timeString );
+                if( timeString ){
+                    size_t len = std::strlen( timeString );
 
-                // -1 to omit trailing newline from string returned by ctime()
-                if( len > 1 )
-                    os.write( timeString, len - 1 );
+                    // -1 to omit trailing newline from string returned by ctime()
+                    if( len > 1 )
+                        os.write( timeString, len - 1 );
+                }
             }
             break;
                 
@@ -153,9 +155,12 @@ std::ostream& operator<<( std::ostream & os,
                 osc_bundle_element_size_t size;
                 arg.AsBlobUnchecked( data, size );
                 os << "OSC-blob:<<" << std::hex << std::setfill('0');
-                unsigned char *p = (unsigned char*)data;
+                const unsigned char *p = (const unsigned char*)data;
+                static const char hexDigits[] = "0123456789abcdef";
                 for( osc_bundle_element_size_t i = 0; i < size; ++i ){
-                    os << "0x" << std::setw(2) << int(p[i]);
+                    char byte[4] = { '0', 'x',
+                            hexDigits[(p[i] >> 4) & 0xF], hexDigits[p[i] & 0xF] };
+                    os.write( byte, 4 );
                     if( i != size-1 )
                         os << ' ';
                 }
@@ -209,7 +214,7 @@ std::ostream& operator<<( std::ostream & os, const ReceivedMessage& m )
 
 std::ostream& operator<<( std::ostream & os, const ReceivedBundle& b )
 {
-    static int indent = 0;
+    static thread_local int indent = 0;
 
     for( int j=0; j < indent; ++j )
         os << "  ";

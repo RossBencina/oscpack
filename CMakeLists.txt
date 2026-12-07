@@ -1,19 +1,25 @@
-cmake_minimum_required(VERSION 2.6)
-PROJECT(TestOscpack)
+cmake_minimum_required(VERSION 3.10)
+project(oscpack VERSION 1.1.0 LANGUAGES CXX)
 
-INCLUDE_DIRECTORIES(${CMAKE_SOURCE_DIR})
+option(OSCPACK_BUILD_TESTS "Build oscpack test programs" ON)
+option(OSCPACK_BUILD_EXAMPLES "Build oscpack example programs" ON)
+
+if(MSVC)
+    add_compile_options(/W4)
+else()
+    add_compile_options(-Wall -Wextra -Wno-long-long -pedantic)
+endif()
 
 # separate versions of NetworkingUtils.cpp and UdpSocket.cpp are provided for Win32 and POSIX
 # the IpSystemTypePath selects the correct ones based on the current platform
 
-IF(WIN32)
- set(IpSystemTypePath ip/win32)
- set(LIBS ${LIBS} Ws2_32 winmm)
-ELSE(WIN32)
- set(IpSystemTypePath ip/posix)
-ENDIF(WIN32)
+if(WIN32)
+    set(IpSystemTypePath ip/win32)
+else()
+    set(IpSystemTypePath ip/posix)
+endif()
 
-ADD_LIBRARY(oscpack 
+add_library(oscpack
 
 ip/IpEndpointName.h
 ip/IpEndpointName.cpp
@@ -41,36 +47,57 @@ osc/OscOutboundPacketStream.h
 osc/OscOutboundPacketStream.cpp
 
 )
+add_library(oscpack::oscpack ALIAS oscpack)
 
+target_include_directories(oscpack PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
+    $<INSTALL_INTERFACE:include/oscpack>
+)
 
-ADD_EXECUTABLE(OscUnitTests tests/OscUnitTests.cpp)
-TARGET_LINK_LIBRARIES(OscUnitTests oscpack ${LIBS})
+target_compile_features(oscpack PUBLIC cxx_std_11)
 
-ADD_EXECUTABLE(OscSendTests tests/OscSendTests.cpp)
-TARGET_LINK_LIBRARIES(OscSendTests oscpack ${LIBS})
-
-ADD_EXECUTABLE(OscReceiveTest tests/OscReceiveTest.cpp)
-TARGET_LINK_LIBRARIES(OscReceiveTest oscpack ${LIBS})
-
-
-ADD_EXECUTABLE(OscDump examples/OscDump.cpp)
-TARGET_LINK_LIBRARIES(OscDump oscpack ${LIBS})
-
-ADD_EXECUTABLE(SimpleReceive examples/SimpleReceive.cpp)
-TARGET_LINK_LIBRARIES(SimpleReceive oscpack ${LIBS})
-
-ADD_EXECUTABLE(SimpleSend examples/SimpleSend.cpp)
-TARGET_LINK_LIBRARIES(SimpleSend oscpack ${LIBS})
-
-
-if(MSVC)
-  # Force to always compile with W4
-  if(CMAKE_CXX_FLAGS MATCHES "/W[0-4]")
-    string(REGEX REPLACE "/W[0-4]" "/W4" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
-  else()
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /W4")
-  endif()
-elseif(CMAKE_COMPILER_IS_GNUCC OR CMAKE_COMPILER_IS_GNUCXX)
-  # Update if necessary
-  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra -Wno-long-long -pedantic")
+if(WIN32)
+    target_link_libraries(oscpack PUBLIC Ws2_32 winmm)
+else()
+    set(THREADS_PREFER_PTHREAD_FLAG ON)
+    find_package(Threads REQUIRED)
+    target_link_libraries(oscpack PUBLIC Threads::Threads)
 endif()
+
+
+if(OSCPACK_BUILD_TESTS)
+
+add_executable(OscUnitTests tests/OscUnitTests.cpp)
+target_link_libraries(OscUnitTests PRIVATE oscpack)
+
+add_executable(OscSendTests tests/OscSendTests.cpp)
+target_link_libraries(OscSendTests PRIVATE oscpack)
+
+add_executable(OscReceiveTest tests/OscReceiveTest.cpp)
+target_link_libraries(OscReceiveTest PRIVATE oscpack)
+
+endif()
+
+if(OSCPACK_BUILD_EXAMPLES)
+
+add_executable(OscDump examples/OscDump.cpp)
+target_link_libraries(OscDump PRIVATE oscpack)
+
+add_executable(SimpleReceive examples/SimpleReceive.cpp)
+target_link_libraries(SimpleReceive PRIVATE oscpack)
+
+add_executable(SimpleSend examples/SimpleSend.cpp)
+target_link_libraries(SimpleSend PRIVATE oscpack)
+
+endif()
+
+
+install(TARGETS oscpack
+    ARCHIVE DESTINATION lib
+    LIBRARY DESTINATION lib
+    RUNTIME DESTINATION bin
+)
+install(DIRECTORY ip osc
+    DESTINATION include/oscpack
+    FILES_MATCHING PATTERN "*.h"
+)

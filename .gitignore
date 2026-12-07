@@ -1,0 +1,28 @@
+# Makefile build artifacts
+bin
+*.o
+*.d
+*.a
+*.so
+*.so.*
+*.dylib
+*.dSYM/
+
+# `make install-local` staging dir
+/oscpack/
+
+# CMake artifacts (in-source and build/ builds)
+build/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+compile_commands.json
+/OscUnitTests
+/OscSendTests
+/OscReceiveTest
+/OscDump
+/SimpleReceive
+/SimpleSend
+
+.DS_Store

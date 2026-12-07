@@ -65,6 +65,20 @@ protected:
                 << m.AddressPattern() << ": " << e.what() << "\n";
         }
     }
+
+public:
+    virtual void ProcessPacket( const char *data, int size,
+            const IpEndpointName& remoteEndpoint )
+    {
+        // OscPacketListener::ProcessPacket constructs the ReceivedPacket
+        // before ProcessMessage is called, so malformed datagrams throw
+        // here rather than in ProcessMessage
+        try{
+            osc::OscPacketListener::ProcessPacket( data, size, remoteEndpoint );
+        }catch( osc::Exception& e ){
+            std::cout << "error while parsing packet: " << e.what() << "\n";
+        }
+    }
 };
 
 int main(int argc, char* argv[])

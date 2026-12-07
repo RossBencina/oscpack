@@ -64,9 +64,14 @@ public:
 	virtual void ProcessPacket( const char *data, int size, 
 			const IpEndpointName& remoteEndpoint )
 	{
-        (void) remoteEndpoint; // suppress unused parameter warning
-
-		std::cout << osc::ReceivedPacket( data, size );
+        try {
+            std::cout << osc::ReceivedPacket( data, size );
+        }catch( osc::Exception& e ){
+            char endpoint[ IpEndpointName::ADDRESS_AND_PORT_STRING_LENGTH ];
+            remoteEndpoint.AddressAndPortAsString( endpoint );
+            std::cout << "error while parsing packet from " << endpoint
+                << ": " << e.what() << "\n";
+        }
 	}
 };
 

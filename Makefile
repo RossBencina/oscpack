@@ -1,28 +1,29 @@
 # oscpack makefile
 
-# the source code should auto-detect endianess for most systems
-# (see osc/OscHostEndianness.h)
-# otherwise you need to explicitly set ENDIANESS below
-# to either OSC_HOST_BIG_ENDIAN or OSC_HOST_LITTLE_ENDIAN
-# Apple Mac OS X (PowerPC): OSC_HOST_BIG_ENDIAN
-# Apple Mac OS X (Intel): OSC_HOST_LITTLE_ENDIAN
-# Win32: OSC_HOST_LITTLE_ENDIAN
-# i386 GNU/Linux: OSC_HOST_LITTLE_ENDIAN
+# the source code auto-detects endianess for most systems
+# (see osc/OscHostEndianness.h). to override detection,
+# set ENDIANESS to either OSC_HOST_BIG_ENDIAN or OSC_HOST_LITTLE_ENDIAN
+# e.g.: make ENDIANESS=OSC_HOST_LITTLE_ENDIAN
 
-ENDIANESS=OSC_DETECT_ENDIANESS #source code will detect using preprocessor
-#ENDIANESS=OSC_HOST_LITTLE_ENDIAN
+ENDIANESS :=
 
 UNAME := $(shell uname)
 
-CXX := g++
 INCLUDES := -I.
-COPTS  := -Wall -Wextra -O3
-CDEBUG := -Wall -Wextra -g 
-CXXFLAGS := $(COPTS) $(INCLUDES) -D$(ENDIANESS)
+COPTS  := -Wall -Wextra -O3 -std=c++11
+CDEBUG := -Wall -Wextra -g -std=c++11
+CXXFLAGS := $(COPTS) $(INCLUDES) $(ENDIANESS:%=-D%) -MMD -MP
 
 BINDIR := bin
-PREFIX := /usr/local
-INSTALL := install -c
+PREFIX ?= /usr/local
+INSTALL ?= install -c
+
+# pthread is required for the POSIX UdpSocket listener thread.
+# on macOS it lives in libSystem, on Linux it needs explicit linking
+# (glibc < 2.34)
+ifneq ($(UNAME), Darwin)
+LDLIBS += -pthread
+endif
 
 #Name definitions
 UNITTESTS := $(BINDIR)/OscUnitTests
@@ -75,7 +76,11 @@ DUMPOBJECTS := $(DUMPSOURCES:.cpp=.o)
 
 LIBOBJECTS := $(COMMONOBJECTS) $(SENDOBJECTS) $(RECEIVEOBJECTS) $(NETOBJECTS)
 
-.PHONY: all unittests sendtests receivetest simplesend simplereceive dump library clean install install-local
+ALLOBJECTS := $(LIBOBJECTS) $(UNITTESTOBJECTS) $(SENDTESTSOBJECTS) \
+	$(RECEIVETESTOBJECTS) $(SIMPLESENDOBJECTS) $(SIMPLERECEIVEOBJECTS) \
+	$(DUMPOBJECTS)
+
+.PHONY: all unittests sendtests receivetest simplesend simplereceive dump lib clean install install-local
 
 all: unittests sendtests receivetest simplesend simplereceive dump
 
@@ -89,7 +94,7 @@ dump : $(DUMP)
 # Build rule and common dependencies for all programs
 # | specifies an order-only dependency so changes to bin dir modified date don't trigger recompile
 $(UNITTESTS) $(SENDTESTS) $(RECEIVETEST) $(SIMPLESEND) $(SIMPLERECEIVE) $(DUMP) : $(COMMONOBJECTS) | $(BINDIR)
-	$(CXX) -o $@ $^
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 # Additional dependencies for each program (make accumulates dependencies from multiple declarations)
 $(UNITTESTS) : $(UNITTESTOBJECTS) $(SENDOBJECTS) $(RECEIVEOBJECTS)
@@ -100,33 +105,34 @@ $(SIMPLERECEIVE) : $(SIMPLERECEIVEOBJECTS) $(RECEIVEOBJECTS) $(NETOBJECTS)
 $(DUMP) : $(DUMPOBJECTS) $(RECEIVEOBJECTS) $(NETOBJECTS)
 
 $(BINDIR):
-	mkdir $@
+	mkdir -p $@
 
 clean:
-	rm -rf $(BINDIR) $(UNITTESTOBJECTS) $(SENDTESTSOBJECTS) $(RECEIVETESTOBJECTS) $(DUMPOBJECTS) $(LIBOBJECTS) $(SIMPLESENDOBJECTS) $(SIMPLERECEIVEOBJECTS) $(LIBFILENAME) include lib oscpack &> /dev/null
+	rm -rf $(BINDIR) $(ALLOBJECTS) $(ALLOBJECTS:.o=.d) $(LIBFILENAME) $(LIBSONAME) include lib oscpack 2>/dev/null || true
 
 $(LIBFILENAME): $(LIBOBJECTS)
 ifeq ($(UNAME), Darwin)
 	#Mac OS X case
-	$(CXX) -dynamiclib -Wl,-install_name,$(LIBSONAME) -o $(LIBFILENAME) $(LIBOBJECTS) -lc
+	$(CXX) -dynamiclib -Wl,-install_name,$(LIBSONAME) -o $(LIBFILENAME) $(LIBOBJECTS)
 else
 	#GNU/Linux case
-	$(CXX) -shared -Wl,-soname,$(LIBSONAME) -o $(LIBFILENAME) $(LIBOBJECTS) -lc
+	$(CXX) -shared -Wl,-soname,$(LIBSONAME) -o $(LIBFILENAME) $(LIBOBJECTS) $(LDLIBS)
 endif
 
 lib: $(LIBFILENAME)
 
 #Installs the library on a system global location
 install: $(LIBFILENAME)
-	@$(INSTALL) -m 755 $(LIBFILENAME) $(PREFIX)/lib/$(LIBFILENAME)
-	@ln -s -f $(PREFIX)/lib/$(LIBFILENAME) $(PREFIX)/lib/$(LIBSONAME) 
-	@mkdir  -p $(PREFIX)/include/oscpack/ip $(PREFIX)/include/oscpack/osc
-	@$(INSTALL) -m 644 ip/*.h $(PREFIX)/include/oscpack/ip
-	@$(INSTALL) -m 644 osc/*.h $(PREFIX)/include/oscpack/osc
-	@echo "SUCCESS! oscpack has been installed in $(PREFIX)/lib and $(PREFIX)/include/ospack/"
+	@$(INSTALL) -d $(DESTDIR)$(PREFIX)/lib
+	@$(INSTALL) -m 755 $(LIBFILENAME) $(DESTDIR)$(PREFIX)/lib/$(LIBFILENAME)
+	@ln -s -f $(LIBFILENAME) $(DESTDIR)$(PREFIX)/lib/$(LIBSONAME)
+	@$(INSTALL) -d $(DESTDIR)$(PREFIX)/include/oscpack/ip $(DESTDIR)$(PREFIX)/include/oscpack/osc
+	@$(INSTALL) -m 644 ip/*.h $(DESTDIR)$(PREFIX)/include/oscpack/ip
+	@$(INSTALL) -m 644 osc/*.h $(DESTDIR)$(PREFIX)/include/oscpack/osc
+	@echo "SUCCESS! oscpack has been installed in $(DESTDIR)$(PREFIX)/lib and $(DESTDIR)$(PREFIX)/include/oscpack/"
 ifneq ($(UNAME), Darwin)
 	@echo "now doing ldconfig..."
-	@ldconfig
+	-@ldconfig
 endif
 
 #Installs the include/lib structure locally
@@ -146,3 +152,5 @@ install-local: $(LIBFILENAME)
 	@echo ""
 	@echo "   > Success!"
 
+# auto-generated header dependencies
+-include $(ALLOBJECTS:.o=.d)

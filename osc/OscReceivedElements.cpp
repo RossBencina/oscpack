@@ -39,6 +39,7 @@
 #include "OscHostEndianness.h"
 
 #include <cstddef> // ptrdiff_t
+#include <cstring> // memcpy
 
 namespace osc{
 
@@ -67,8 +68,8 @@ static inline const char* FindStr4End( const char *p, const char *end )
     if( p >= end )
         return 0;
 
-	if( p[0] == '\0' )    // special case for SuperCollider integer address pattern
-		return p + 4;
+    if( p[0] == '\0' )    // special case for SuperCollider integer address pattern
+        return p + 4;
 
     p += 3;
     end -= 1;
@@ -90,91 +91,39 @@ static inline uint32 RoundUp4( uint32 x )
 }
 
 
-static inline int32 ToInt32( const char *p )
-{
-#ifdef OSC_HOST_LITTLE_ENDIAN
-    union{
-        osc::int32 i;
-        char c[4];
-    } u;
-
-    u.c[0] = p[3];
-    u.c[1] = p[2];
-    u.c[2] = p[1];
-    u.c[3] = p[0];
-
-    return u.i;
-#else
-	return *(int32*)p;
-#endif
-}
-
-
+// byte-wise reads are endian-independent, alignment-safe, and free of
+// strict-aliasing UB; compilers reduce them to a load + byte-swap.
 static inline uint32 ToUInt32( const char *p )
 {
-#ifdef OSC_HOST_LITTLE_ENDIAN
-    union{
-        osc::uint32 i;
-        char c[4];
-    } u;
-
-    u.c[0] = p[3];
-    u.c[1] = p[2];
-    u.c[2] = p[1];
-    u.c[3] = p[0];
-
-    return u.i;
-#else
-	return *(uint32*)p;
-#endif
+    return ( (uint32)(unsigned char)p[0] << 24
+           | (uint32)(unsigned char)p[1] << 16
+           | (uint32)(unsigned char)p[2] << 8
+           | (uint32)(unsigned char)p[3] );
 }
 
 
-static inline int64 ToInt64( const char *p )
+static inline int32 ToInt32( const char *p )
 {
-#ifdef OSC_HOST_LITTLE_ENDIAN
-    union{
-        osc::int64 i;
-        char c[8];
-    } u;
-
-    u.c[0] = p[7];
-    u.c[1] = p[6];
-    u.c[2] = p[5];
-    u.c[3] = p[4];
-    u.c[4] = p[3];
-    u.c[5] = p[2];
-    u.c[6] = p[1];
-    u.c[7] = p[0];
-
-    return u.i;
-#else
-	return *(int64*)p;
-#endif
+    return (int32)ToUInt32( p );
 }
 
 
 static inline uint64 ToUInt64( const char *p )
 {
-#ifdef OSC_HOST_LITTLE_ENDIAN
-    union{
-        osc::uint64 i;
-        char c[8];
-    } u;
+    return ( (uint64)(unsigned char)p[0] << 56
+           | (uint64)(unsigned char)p[1] << 48
+           | (uint64)(unsigned char)p[2] << 40
+           | (uint64)(unsigned char)p[3] << 32
+           | (uint64)(unsigned char)p[4] << 24
+           | (uint64)(unsigned char)p[5] << 16
+           | (uint64)(unsigned char)p[6] << 8
+           | (uint64)(unsigned char)p[7] );
+}
 
-    u.c[0] = p[7];
-    u.c[1] = p[6];
-    u.c[2] = p[5];
-    u.c[3] = p[4];
-    u.c[4] = p[3];
-    u.c[5] = p[2];
-    u.c[6] = p[1];
-    u.c[7] = p[0];
 
-    return u.i;
-#else
-	return *(uint64*)p;
-#endif
+static inline int64 ToInt64( const char *p )
+{
+    return (int64)ToUInt64( p );
 }
 
 //------------------------------------------------------------------------------
@@ -236,21 +185,7 @@ int32 ReceivedMessageArgument::AsInt32() const
 
 int32 ReceivedMessageArgument::AsInt32Unchecked() const
 {
-#ifdef OSC_HOST_LITTLE_ENDIAN
-    union{
-        osc::int32 i;
-        char c[4];
-    } u;
-
-    u.c[0] = argumentPtr_[3];
-    u.c[1] = argumentPtr_[2];
-    u.c[2] = argumentPtr_[1];
-    u.c[3] = argumentPtr_[0];
-
-    return u.i;
-#else
-	return *(int32*)argumentPtr_;
-#endif
+    return ToInt32( argumentPtr_ );
 }
 
 
@@ -267,21 +202,10 @@ float ReceivedMessageArgument::AsFloat() const
 
 float ReceivedMessageArgument::AsFloatUnchecked() const
 {
-#ifdef OSC_HOST_LITTLE_ENDIAN
-    union{
-        float f;
-        char c[4];
-    } u;
-
-    u.c[0] = argumentPtr_[3];
-    u.c[1] = argumentPtr_[2];
-    u.c[2] = argumentPtr_[1];
-    u.c[3] = argumentPtr_[0];
-
-    return u.f;
-#else
-	return *(float*)argumentPtr_;
-#endif
+    uint32 i = ToUInt32( argumentPtr_ );
+    float f;
+    std::memcpy( &f, &i, 4 );
+    return f;
 }
 
 
@@ -383,25 +307,10 @@ double ReceivedMessageArgument::AsDouble() const
 
 double ReceivedMessageArgument::AsDoubleUnchecked() const
 {
-#ifdef OSC_HOST_LITTLE_ENDIAN
-    union{
-        double d;
-        char c[8];
-    } u;
-
-    u.c[0] = argumentPtr_[7];
-    u.c[1] = argumentPtr_[6];
-    u.c[2] = argumentPtr_[5];
-    u.c[3] = argumentPtr_[4];
-    u.c[4] = argumentPtr_[3];
-    u.c[5] = argumentPtr_[2];
-    u.c[6] = argumentPtr_[1];
-    u.c[7] = argumentPtr_[0];
-
-    return u.d;
-#else
-	return *(double*)argumentPtr_;
-#endif
+    uint64 i = ToUInt64( argumentPtr_ );
+    double d;
+    std::memcpy( &d, &i, 8 );
+    return d;
 }
 
 
@@ -533,6 +442,8 @@ void ReceivedMessageArgumentIterator::Advance()
             {
                 // treat blob size as an unsigned int for the purposes of this calculation
                 uint32 blobSize = ToUInt32( value_.argumentPtr_ );
+                if( blobSize > (uint32)OSC_BUNDLE_ELEMENT_SIZE_MAX )
+                    throw MalformedMessageException( "invalid blob size" );
                 value_.argumentPtr_ = value_.argumentPtr_ + osc::OSC_SIZEOF_INT32 + RoundUp4( blobSize );
             }
             break;
@@ -689,14 +600,17 @@ void ReceivedMessage::Init( const char *message, osc_bundle_element_size_t size 
 
                     case BLOB_TYPE_TAG:
                         {
-                            if( argument + osc::OSC_SIZEOF_INT32 > end )
-                                MalformedMessageException( "arguments exceed message size" );
-                                
+                            if( end - argument < osc::OSC_SIZEOF_INT32 )
+                                throw MalformedMessageException( "arguments exceed message size" );
+
                             // treat blob size as an unsigned int for the purposes of this calculation
                             uint32 blobSize = ToUInt32( argument );
-                            argument = argument + osc::OSC_SIZEOF_INT32 + RoundUp4( blobSize );
-                            if( argument > end )
-                                MalformedMessageException( "arguments exceed message size" );
+                            if( blobSize > (uint32)OSC_BUNDLE_ELEMENT_SIZE_MAX )
+                                throw MalformedMessageException( "invalid blob size" );
+                            if( osc::OSC_SIZEOF_INT32 + RoundUp4( blobSize )
+                                    > (std::size_t)( end - argument ) )
+                                throw MalformedMessageException( "arguments exceed message size" );
+                            argument += osc::OSC_SIZEOF_INT32 + RoundUp4( blobSize );
                         }
                         break;
                         
@@ -774,9 +688,13 @@ void ReceivedBundle::Init( const char *bundle, osc_bundle_element_size_t size )
         if( (elementSize & ((uint32)0x03)) != 0 )
             throw MalformedBundleException( "bundle element size must be multiple of four" );
 
-        p += osc::OSC_SIZEOF_INT32 + elementSize;
-        if( p > end_ )
+        if( elementSize > (uint32)OSC_BUNDLE_ELEMENT_SIZE_MAX )
+            throw MalformedBundleException( "invalid bundle element size" );
+
+        if( elementSize > (uint32)(end_ - p - osc::OSC_SIZEOF_INT32) )
             throw MalformedBundleException( "packet too short for bundle element" );
+
+        p += osc::OSC_SIZEOF_INT32 + elementSize;
 
         ++elementCount_;
     }

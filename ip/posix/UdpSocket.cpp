@@ -49,11 +49,13 @@
 #include <signal.h>
 #include <math.h>
 #include <errno.h>
-#include <string.h> 
+#include <fcntl.h>
+#include <string.h>
 
 #include <algorithm>
 #include <cassert>
 #include <cstring> // for memset
+#include <queue>
 #include <stdexcept>
 #include <vector>
 
@@ -128,24 +130,28 @@ public:
 	void SetEnableBroadcast( bool enableBroadcast )
 	{
 		int broadcast = (enableBroadcast) ? 1 : 0; // int on posix
-		setsockopt(socket_, SOL_SOCKET, SO_BROADCAST, &broadcast, sizeof(broadcast));
+		if( setsockopt(socket_, SOL_SOCKET, SO_BROADCAST, &broadcast, sizeof(broadcast)) < 0 )
+			throw std::runtime_error("unable to set SO_BROADCAST socket option\n");
 	}
 
 	void SetAllowReuse( bool allowReuse )
 	{
 		int reuseAddr = (allowReuse) ? 1 : 0; // int on posix
-		setsockopt(socket_, SOL_SOCKET, SO_REUSEADDR, &reuseAddr, sizeof(reuseAddr));
+		if( setsockopt(socket_, SOL_SOCKET, SO_REUSEADDR, &reuseAddr, sizeof(reuseAddr)) < 0 )
+			throw std::runtime_error("unable to set SO_REUSEADDR socket option\n");
 
 #ifdef __APPLE__
 		// needed also for OS X - enable multiple listeners for a single port on same network interface
 		int reusePort = (allowReuse) ? 1 : 0; // int on posix
-		setsockopt(socket_, SOL_SOCKET, SO_REUSEPORT, &reusePort, sizeof(reusePort));
+		if( setsockopt(socket_, SOL_SOCKET, SO_REUSEPORT, &reusePort, sizeof(reusePort)) < 0 )
+			throw std::runtime_error("unable to set SO_REUSEPORT socket option\n");
 #endif
 	}
 
 	IpEndpointName LocalEndpointFor( const IpEndpointName& remoteEndpoint ) const
 	{
-		assert( isBound_ );
+		if( !isBound_ )
+			throw std::runtime_error("udp socket is not bound\n");
 
 		// first connect the socket to the remote server
         
@@ -201,9 +207,11 @@ public:
 
 	void Send( const char *data, std::size_t size )
 	{
-		assert( isConnected_ );
+		if( !isConnected_ )
+			throw std::runtime_error("udp socket is not connected\n");
 
-        send( socket_, data, size, 0 );
+        if( send( socket_, data, size, 0 ) < 0 )
+            throw std::runtime_error("unable to send on udp socket\n");
 	}
 
     void SendTo( const IpEndpointName& remoteEndpoint, const char *data, std::size_t size )
@@ -211,7 +219,8 @@ public:
 		sendToAddr_.sin_addr.s_addr = htonl( remoteEndpoint.address );
         sendToAddr_.sin_port = htons( remoteEndpoint.port );
 
-        sendto( socket_, data, size, 0, (sockaddr*)&sendToAddr_, sizeof(sendToAddr_) );
+        if( sendto( socket_, data, size, 0, (sockaddr*)&sendToAddr_, sizeof(sendToAddr_) ) < 0 )
+            throw std::runtime_error("unable to send to endpoint\n");
 	}
 
 	void Bind( const IpEndpointName& localEndpoint )
@@ -230,7 +239,8 @@ public:
 
     std::size_t ReceiveFrom( IpEndpointName& remoteEndpoint, char *data, std::size_t size )
 	{
-		assert( isBound_ );
+		if( !isBound_ )
+			throw std::runtime_error("udp socket is not bound\n");
 
 		struct sockaddr_in fromAddr;
         socklen_t fromAddrLen = sizeof(fromAddr);
@@ -316,11 +326,15 @@ struct AttachedTimerListener{
 };
 
 
-static bool CompareScheduledTimerCalls( 
-		const std::pair< double, AttachedTimerListener > & lhs, const std::pair< double, AttachedTimerListener > & rhs )
-{
-	return lhs.first < rhs.first;
-}
+// min-heap ordering on expiry time, for use with std::priority_queue
+struct CompareScheduledTimerCalls{
+    bool operator()(
+            const std::pair< double, AttachedTimerListener > & lhs,
+            const std::pair< double, AttachedTimerListener > & rhs ) const
+    {
+        return lhs.first > rhs.first;
+    }
+};
 
 
 SocketReceiveMultiplexer *multiplexerInstanceToAbortWithSigInt_ = 0;
@@ -328,7 +342,8 @@ SocketReceiveMultiplexer *multiplexerInstanceToAbortWithSigInt_ = 0;
 extern "C" /*static*/ void InterruptSignalHandler( int );
 /*static*/ void InterruptSignalHandler( int )
 {
-	multiplexerInstanceToAbortWithSigInt_->AsynchronousBreak();
+	if( multiplexerInstanceToAbortWithSigInt_ )
+		multiplexerInstanceToAbortWithSigInt_->AsynchronousBreak();
 	signal( SIGINT, SIG_DFL );
 }
 
@@ -354,6 +369,11 @@ public:
 	{
 		if( pipe(breakPipe_) != 0 )
 			throw std::runtime_error( "creation of asynchronous break pipes failed\n" );
+
+		// non-blocking: a flood of AsynchronousBreak() calls must not
+		// block the signalling thread on a full pipe
+		fcntl( breakPipe_[0], F_SETFL, O_NONBLOCK );
+		fcntl( breakPipe_[1], F_SETFL, O_NONBLOCK );
 	}
 
     ~Implementation()
@@ -364,16 +384,18 @@ public:
 
     void AttachSocketListener( UdpSocket *socket, PacketListener *listener )
 	{
-		assert( std::find( socketListeners_.begin(), socketListeners_.end(), std::make_pair(listener, socket) ) == socketListeners_.end() );
+		if( std::find( socketListeners_.begin(), socketListeners_.end(), std::make_pair(listener, socket) ) != socketListeners_.end() )
+			throw std::runtime_error("socket listener already attached\n");
 		// we don't check that the same socket has been added multiple times, even though this is an error
 		socketListeners_.push_back( std::make_pair( listener, socket ) );
 	}
 
     void DetachSocketListener( UdpSocket *socket, PacketListener *listener )
 	{
-		std::vector< std::pair< PacketListener*, UdpSocket* > >::iterator i = 
+		std::vector< std::pair< PacketListener*, UdpSocket* > >::iterator i =
 				std::find( socketListeners_.begin(), socketListeners_.end(), std::make_pair(listener, socket) );
-		assert( i != socketListeners_.end() );
+		if( i == socketListeners_.end() )
+			throw std::runtime_error("cannot detach unregistered socket listener\n");
 
 		socketListeners_.erase( i );
 	}
@@ -397,7 +419,8 @@ public:
 			++i;
 		}
 
-		assert( i != timerListeners_.end() );
+		if( i == timerListeners_.end() )
+			throw std::runtime_error("cannot detach unregistered timer listener\n");
 
 		timerListeners_.erase( i );
 	}
@@ -418,29 +441,35 @@ public:
             // in addition to listening to the inbound sockets we
             // also listen to the asynchronous break pipe, so that AsynchronousBreak()
             // can break us out of select() from another thread.
+            if( breakPipe_[0] >= FD_SETSIZE )
+                throw std::runtime_error("too many open files for select()\n");
             FD_SET( breakPipe_[0], &masterfds );
-            int fdmax = breakPipe_[0];		
+            int fdmax = breakPipe_[0];
 
             for( std::vector< std::pair< PacketListener*, UdpSocket* > >::iterator i = socketListeners_.begin();
                     i != socketListeners_.end(); ++i ){
 
-                if( fdmax < i->second->impl_->Socket() )
-                    fdmax = i->second->impl_->Socket();
-                FD_SET( i->second->impl_->Socket(), &masterfds );
+                int socketFd = i->second->impl_->Socket();
+                if( socketFd >= FD_SETSIZE )
+                    throw std::runtime_error("socket file descriptor too large for select()\n");
+                if( fdmax < socketFd )
+                    fdmax = socketFd;
+                FD_SET( socketFd, &masterfds );
             }
 
 
             // configure the timer queue
             double currentTimeMs = GetCurrentTimeMs();
 
-            // expiry time ms, listener
-            std::vector< std::pair< double, AttachedTimerListener > > timerQueue_;
+            // expiry time ms, listener — a min-heap ordered by expiry time
+            std::priority_queue< std::pair< double, AttachedTimerListener >,
+                    std::vector< std::pair< double, AttachedTimerListener > >,
+                    CompareScheduledTimerCalls > timerQueue_;
             for( std::vector< AttachedTimerListener >::iterator i = timerListeners_.begin();
                     i != timerListeners_.end(); ++i )
-                timerQueue_.push_back( std::make_pair( currentTimeMs + i->initialDelayMs, *i ) );
-            std::sort( timerQueue_.begin(), timerQueue_.end(), CompareScheduledTimerCalls );
+                timerQueue_.push( std::make_pair( currentTimeMs + i->initialDelayMs, *i ) );
 
-            const int MAX_BUFFER_SIZE = 4098;
+            const int MAX_BUFFER_SIZE = 65507; // max payload of a UDP datagram
             data = new char[ MAX_BUFFER_SIZE ];
             IpEndpointName remoteEndpoint;
 
@@ -449,9 +478,11 @@ public:
             while( !break_ ){
                 tempfds = masterfds;
 
+                currentTimeMs = GetCurrentTimeMs();
+
                 struct timeval *timeoutPtr = 0;
                 if( !timerQueue_.empty() ){
-                    double timeoutMs = timerQueue_.front().first - GetCurrentTimeMs();
+                    double timeoutMs = timerQueue_.top().first - currentTimeMs;
                     if( timeoutMs < 0 )
                         timeoutMs = 0;
                 
@@ -478,8 +509,9 @@ public:
 
                 if( FD_ISSET( breakPipe_[0], &tempfds ) ){
                     // clear pending data from the asynchronous break pipe
-                    char c;
-                    read( breakPipe_[0], &c, 1 );
+                    char buf[64];
+                    while( read( breakPipe_[0], buf, sizeof(buf) ) > 0 )
+                        ;
                 }
                 
                 if( break_ )
@@ -499,21 +531,27 @@ public:
                     }
                 }
 
-                // execute any expired timers
+                // execute any expired timers, at most once each per wakeup
+                // (a non-positive period must not spin this loop forever;
+                // re-push rescheduled timers only after the dispatch pass)
                 currentTimeMs = GetCurrentTimeMs();
-                bool resort = false;
-                for( std::vector< std::pair< double, AttachedTimerListener > >::iterator i = timerQueue_.begin();
-                        i != timerQueue_.end() && i->first <= currentTimeMs; ++i ){
+                std::vector< std::pair< double, AttachedTimerListener > > firedTimers;
+                while( !timerQueue_.empty() && timerQueue_.top().first <= currentTimeMs ){
+                    std::pair< double, AttachedTimerListener > timer = timerQueue_.top();
+                    timerQueue_.pop();
 
-                    i->second.listener->TimerExpired();
-                    if( break_ )
+                    timer.second.listener->TimerExpired();
+                    if( break_ ){
+                        timerQueue_.push( timer );
                         break;
+                    }
 
-                    i->first += i->second.periodMs;
-                    resort = true;
+                    timer.first += timer.second.periodMs;
+                    firedTimers.push_back( timer );
                 }
-                if( resort )
-                    std::sort( timerQueue_.begin(), timerQueue_.end(), CompareScheduledTimerCalls );
+                for( std::vector< std::pair< double, AttachedTimerListener > >::iterator i = firedTimers.begin();
+                        i != firedTimers.end(); ++i )
+                    timerQueue_.push( *i );
             }
 
             delete [] data;
@@ -582,10 +620,18 @@ void SocketReceiveMultiplexer::Run()
 
 void SocketReceiveMultiplexer::RunUntilSigInt()
 {
-	assert( multiplexerInstanceToAbortWithSigInt_ == 0 ); /* at present we support only one multiplexer instance running until sig int */
+	/* at present we support only one multiplexer instance running until sig int */
+	if( multiplexerInstanceToAbortWithSigInt_ != 0 )
+		throw std::runtime_error("only one multiplexer may run until sigint at a time\n");
 	multiplexerInstanceToAbortWithSigInt_ = this;
 	signal( SIGINT, InterruptSignalHandler );
-	impl_->Run();
+	try{
+		impl_->Run();
+	}catch(...){
+		signal( SIGINT, SIG_DFL );
+		multiplexerInstanceToAbortWithSigInt_ = 0;
+		throw;
+	}
 	signal( SIGINT, SIG_DFL );
 	multiplexerInstanceToAbortWithSigInt_ = 0;
 }

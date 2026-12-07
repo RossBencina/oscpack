@@ -45,12 +45,24 @@ namespace osc{
 
 class OscPacketListener : public PacketListener{ 
 protected:
-    virtual void ProcessBundle( const osc::ReceivedBundle& b, 
+    virtual void ProcessBundle( const osc::ReceivedBundle& b,
 				const IpEndpointName& remoteEndpoint )
     {
         // ignore bundle time tag for now
 
-        for( ReceivedBundle::const_iterator i = b.ElementsBegin(); 
+        // limit nesting depth to defend against stack exhaustion
+        // caused by maliciously crafted packets with deeply nested bundles
+        static thread_local int bundleDepth = 0;
+        struct BundleDepthGuard{
+            BundleDepthGuard(){ ++bundleDepth; }
+            ~BundleDepthGuard(){ --bundleDepth; }
+        } depthGuard;
+        (void)depthGuard;
+
+        if( bundleDepth > 10 )
+            throw MalformedBundleException( "bundle nesting too deep" );
+
+        for( ReceivedBundle::const_iterator i = b.ElementsBegin();
 				i != b.ElementsEnd(); ++i ){
             if( i->IsBundle() )
                 ProcessBundle( ReceivedBundle(*i), remoteEndpoint );

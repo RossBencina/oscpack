@@ -1,19 +1,32 @@
-del bin\OscUnitTests.exe
-del bin\OscDump.exe
-del bin\OscSendTests.exe
-del bin\OscReceiveTest.exe
-mkdir bin
+@echo off
+rem oscpack MinGW build script
+rem builds the tests and examples into bin\ and runs the unit tests
 
-g++ tests\OscUnitTests.cpp osc\OscTypes.cpp osc\OscReceivedElements.cpp osc\OscPrintReceivedElements.cpp osc\OscOutboundPacketStream.cpp -Wall -Wextra -I. -lws2_32 -o bin\OscUnitTests.exe
+setlocal
+if not defined CXX set CXX=g++
+set CXXFLAGS=-Wall -Wextra -O3 -std=c++11 -I.
 
-g++ examples\OscDump.cpp osc\OscTypes.cpp osc\OscReceivedElements.cpp osc\OscPrintReceivedElements.cpp ip\win32\NetworkingUtils.cpp ip\win32\UdpSocket.cpp -Wall -Wextra -I. -lws2_32 -lwinmm -o bin\OscDump.exe
+if not exist bin mkdir bin
 
-g++ examples\SimpleSend.cpp osc\OscTypes.cpp osc\OscOutboundPacketStream.cpp ip\win32\NetworkingUtils.cpp ip\win32\UdpSocket.cpp ip\IpEndpointName.cpp -Wall -Wextra -I. -lws2_32 -lwinmm -o bin\SimpleSend.exe
+rem source groups, same dependencies as the Makefile
+set COMMON=osc\OscTypes.cpp
+set SEND=osc\OscOutboundPacketStream.cpp
+set RECV=osc\OscReceivedElements.cpp osc\OscPrintReceivedElements.cpp
+set NET=ip\IpEndpointName.cpp ip\win32\NetworkingUtils.cpp ip\win32\UdpSocket.cpp
+set NETLIBS=-lws2_32 -lwinmm
 
-g++ examples\SimpleReceive.cpp osc\OscTypes.cpp osc\OscReceivedElements.cpp ip\win32\NetworkingUtils.cpp ip\win32\UdpSocket.cpp -Wall -Wextra -I. -lws2_32 -lwinmm -o bin\SimpleReceive.exe
+%CXX% %CXXFLAGS% -o bin\OscUnitTests.exe   tests\OscUnitTests.cpp      %COMMON% %SEND% %RECV%               || goto :error
+%CXX% %CXXFLAGS% -o bin\OscDump.exe        examples\OscDump.cpp        %COMMON% %RECV% %NET% %NETLIBS%     || goto :error
+%CXX% %CXXFLAGS% -o bin\OscSendTests.exe   tests\OscSendTests.cpp      %COMMON% %SEND% %NET% %NETLIBS%     || goto :error
+%CXX% %CXXFLAGS% -o bin\OscReceiveTest.exe tests\OscReceiveTest.cpp    %COMMON% %RECV% %NET% %NETLIBS%     || goto :error
+%CXX% %CXXFLAGS% -o bin\SimpleSend.exe     examples\SimpleSend.cpp     %COMMON% %SEND% %NET% %NETLIBS%     || goto :error
+%CXX% %CXXFLAGS% -o bin\SimpleReceive.exe  examples\SimpleReceive.cpp  %COMMON% %RECV% %NET% %NETLIBS%     || goto :error
 
-g++ tests\OscSendTests.cpp osc\OscTypes.cpp osc\OscOutboundPacketStream.cpp ip\win32\NetworkingUtils.cpp ip\win32\UdpSocket.cpp ip\IpEndpointName.cpp -Wall -Wextra -I. -lws2_32 -lwinmm -o bin\OscSendTests.exe
+echo.
+bin\OscUnitTests.exe || goto :error
+exit /b 0
 
-g++ tests\OscReceiveTest.cpp osc\OscTypes.cpp osc\OscReceivedElements.cpp ip\win32\NetworkingUtils.cpp ip\win32\UdpSocket.cpp -Wall -Wextra -I. -lws2_32 -lwinmm -o bin\OscReceiveTest.exe
-
-.\bin\OscUnitTests.exe
+:error
+echo.
+echo BUILD FAILED.
+exit /b 1

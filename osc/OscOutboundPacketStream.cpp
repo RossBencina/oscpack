@@ -36,16 +36,10 @@
 */
 #include "OscOutboundPacketStream.h"
 
-#if defined(__WIN32__) || defined(WIN32) || defined(_WIN32)
-#include <malloc.h> // for alloca
-#else
-//#include <alloca.h> // alloca on Linux (also OSX)
-#include <stdlib.h> // alloca on OSX and FreeBSD (and Linux?)
-#endif
-
 #include <cassert>
 #include <cstring> // memcpy, memmove, strcpy, strlen
 #include <cstddef> // ptrdiff_t
+#include <vector>
 
 #include "OscHostEndianness.h"
 
@@ -57,91 +51,39 @@ using ::__strcpy__;  // avoid error: E2316 '__strcpy__' is not a member of 'std'
 
 namespace osc{
 
-static void FromInt32( char *p, int32 x )
-{
-#ifdef OSC_HOST_LITTLE_ENDIAN
-    union{
-        osc::int32 i;
-        char c[4];
-    } u;
-
-    u.i = x;
-
-    p[3] = u.c[0];
-    p[2] = u.c[1];
-    p[1] = u.c[2];
-    p[0] = u.c[3];
-#else
-    *reinterpret_cast<int32*>(p) = x;
-#endif
-}
-
-
+// byte-wise writes are endian-independent, alignment-safe, and free of
+// strict-aliasing UB; compilers reduce them to a byte-swap + store.
 static void FromUInt32( char *p, uint32 x )
 {
-#ifdef OSC_HOST_LITTLE_ENDIAN
-    union{
-        osc::uint32 i;
-        char c[4];
-    } u;
-
-    u.i = x;
-
-    p[3] = u.c[0];
-    p[2] = u.c[1];
-    p[1] = u.c[2];
-    p[0] = u.c[3];
-#else
-    *reinterpret_cast<uint32*>(p) = x;
-#endif
+    p[0] = (char)(x >> 24);
+    p[1] = (char)(x >> 16);
+    p[2] = (char)(x >> 8);
+    p[3] = (char)x;
 }
 
 
-static void FromInt64( char *p, int64 x )
+static void FromInt32( char *p, int32 x )
 {
-#ifdef OSC_HOST_LITTLE_ENDIAN
-    union{
-        osc::int64 i;
-        char c[8];
-    } u;
-
-    u.i = x;
-
-    p[7] = u.c[0];
-    p[6] = u.c[1];
-    p[5] = u.c[2];
-    p[4] = u.c[3];
-    p[3] = u.c[4];
-    p[2] = u.c[5];
-    p[1] = u.c[6];
-    p[0] = u.c[7];
-#else
-    *reinterpret_cast<int64*>(p) = x;
-#endif
+    FromUInt32( p, (uint32)x );
 }
 
 
 static void FromUInt64( char *p, uint64 x )
 {
-#ifdef OSC_HOST_LITTLE_ENDIAN
-    union{
-        osc::uint64 i;
-        char c[8];
-    } u;
+    p[0] = (char)(x >> 56);
+    p[1] = (char)(x >> 48);
+    p[2] = (char)(x >> 40);
+    p[3] = (char)(x >> 32);
+    p[4] = (char)(x >> 24);
+    p[5] = (char)(x >> 16);
+    p[6] = (char)(x >> 8);
+    p[7] = (char)x;
+}
 
-    u.i = x;
 
-    p[7] = u.c[0];
-    p[6] = u.c[1];
-    p[5] = u.c[2];
-    p[4] = u.c[3];
-    p[3] = u.c[4];
-    p[2] = u.c[5];
-    p[1] = u.c[6];
-    p[0] = u.c[7];
-#else
-    *reinterpret_cast<uint64*>(p) = x;
-#endif
+static void FromInt64( char *p, int64 x )
+{
+    FromUInt64( p, (uint64)x );
 }
 
 
@@ -245,10 +187,10 @@ void OutboundPacketStream::CheckForAvailableBundleSpace()
 void OutboundPacketStream::CheckForAvailableMessageSpace( const char *addressPattern )
 {
     // plus 4 for at least four bytes of type tag
-    std::size_t required = Size() + ((ElementSizeSlotRequired())?4:0)
-            + RoundUp4(std::strlen(addressPattern) + 1) + 4;
+    std::size_t required = Size() + ((ElementSizeSlotRequired())?4:0) + 4;
 
-    if( required > Capacity() )
+    if( required > Capacity() || RoundUp4(std::strlen(addressPattern) + 1)
+            > Capacity() - required )
         throw OutOfBufferMemoryException();
 }
 
@@ -256,10 +198,12 @@ void OutboundPacketStream::CheckForAvailableMessageSpace( const char *addressPat
 void OutboundPacketStream::CheckForAvailableArgumentSpace( std::size_t argumentLength )
 {
     // plus three for extra type tag, comma and null terminator
-    std::size_t required = (argumentCurrent_ - data_) + argumentLength
+    std::size_t required = (argumentCurrent_ - data_)
             + RoundUp4( (end_ - typeTagsCurrent_) + 3 );
 
-    if( required > Capacity() )
+    // compare by subtraction so that a pathological argumentLength
+    // can't wrap the sum back below Capacity()
+    if( required > Capacity() || argumentLength > Capacity() - required )
         throw OutOfBufferMemoryException();
 }
 
@@ -391,15 +335,17 @@ OutboundPacketStream& OutboundPacketStream::operator<<( const MessageTerminator&
 
     if( typeTagsCount ){
 
-        char *tempTypeTags = (char*)alloca(typeTagsCount);
-        std::memcpy( tempTypeTags, typeTagsCurrent_, typeTagsCount );
+        // save type tags before the argument shift, which can overwrite the
+        // region where they are stored when the buffer is tightly packed
+        std::vector<char> tempTypeTags( typeTagsCurrent_, typeTagsCurrent_ + typeTagsCount );
 
         // slot size includes comma and null terminator
         std::size_t typeTagSlotSize = RoundUp4( typeTagsCount + 2 );
 
         std::size_t argumentsSize = argumentCurrent_ - messageCursor_;
 
-        std::memmove( messageCursor_ + typeTagSlotSize, messageCursor_, argumentsSize );
+        if( argumentsSize )
+            std::memmove( messageCursor_ + typeTagSlotSize, messageCursor_, argumentsSize );
 
         messageCursor_[0] = ',';
         // copy type tags in reverse (really forward) order
@@ -483,21 +429,9 @@ OutboundPacketStream& OutboundPacketStream::operator<<( float rhs )
 
     *(--typeTagsCurrent_) = FLOAT_TYPE_TAG;
 
-#ifdef OSC_HOST_LITTLE_ENDIAN
-    union{
-        float f;
-        char c[4];
-    } u;
-
-    u.f = rhs;
-
-    argumentCurrent_[3] = u.c[0];
-    argumentCurrent_[2] = u.c[1];
-    argumentCurrent_[1] = u.c[2];
-    argumentCurrent_[0] = u.c[3];
-#else
-    *reinterpret_cast<float*>(argumentCurrent_) = rhs;
-#endif
+    uint32 i;
+    std::memcpy( &i, &rhs, 4 );
+    FromUInt32( argumentCurrent_, i );
 
     argumentCurrent_ += 4;
 
@@ -571,25 +505,9 @@ OutboundPacketStream& OutboundPacketStream::operator<<( double rhs )
 
     *(--typeTagsCurrent_) = DOUBLE_TYPE_TAG;
 
-#ifdef OSC_HOST_LITTLE_ENDIAN
-    union{
-        double f;
-        char c[8];
-    } u;
-
-    u.f = rhs;
-
-    argumentCurrent_[7] = u.c[0];
-    argumentCurrent_[6] = u.c[1];
-    argumentCurrent_[5] = u.c[2];
-    argumentCurrent_[4] = u.c[3];
-    argumentCurrent_[3] = u.c[4];
-    argumentCurrent_[2] = u.c[5];
-    argumentCurrent_[1] = u.c[6];
-    argumentCurrent_[0] = u.c[7];
-#else
-    *reinterpret_cast<double*>(argumentCurrent_) = rhs;
-#endif
+    uint64 i;
+    std::memcpy( &i, &rhs, 8 );
+    FromUInt64( argumentCurrent_, i );
 
     argumentCurrent_ += 8;
 
@@ -599,11 +517,11 @@ OutboundPacketStream& OutboundPacketStream::operator<<( double rhs )
 
 OutboundPacketStream& OutboundPacketStream::operator<<( const char *rhs )
 {
-    CheckForAvailableArgumentSpace( RoundUp4(std::strlen(rhs) + 1) );
+    std::size_t rhsLength = std::strlen(rhs);
+    CheckForAvailableArgumentSpace( RoundUp4(rhsLength + 1) );
 
     *(--typeTagsCurrent_) = STRING_TYPE_TAG;
-    std::strcpy( argumentCurrent_, rhs );
-    std::size_t rhsLength = std::strlen(rhs);
+    std::memcpy( argumentCurrent_, rhs, rhsLength + 1 );
     argumentCurrent_ += rhsLength + 1;
 
     // zero pad to 4-byte boundary
@@ -619,11 +537,11 @@ OutboundPacketStream& OutboundPacketStream::operator<<( const char *rhs )
 
 OutboundPacketStream& OutboundPacketStream::operator<<( const Symbol& rhs )
 {
-    CheckForAvailableArgumentSpace( RoundUp4(std::strlen(rhs) + 1) );
+    std::size_t rhsLength = std::strlen(rhs);
+    CheckForAvailableArgumentSpace( RoundUp4(rhsLength + 1) );
 
     *(--typeTagsCurrent_) = SYMBOL_TYPE_TAG;
-    std::strcpy( argumentCurrent_, rhs );
-    std::size_t rhsLength = std::strlen(rhs);
+    std::memcpy( argumentCurrent_, rhs, rhsLength + 1 );
     argumentCurrent_ += rhsLength + 1;
 
     // zero pad to 4-byte boundary
@@ -639,17 +557,20 @@ OutboundPacketStream& OutboundPacketStream::operator<<( const Symbol& rhs )
 
 OutboundPacketStream& OutboundPacketStream::operator<<( const Blob& rhs )
 {
+    if( !IsValidElementSizeValue( rhs.size ) )
+        throw OutOfBufferMemoryException();
+
     CheckForAvailableArgumentSpace( 4 + RoundUp4(rhs.size) );
 
     *(--typeTagsCurrent_) = BLOB_TYPE_TAG;
-    FromUInt32( argumentCurrent_, rhs.size );
+    FromUInt32( argumentCurrent_, (uint32)rhs.size );
     argumentCurrent_ += 4;
-    
+
     std::memcpy( argumentCurrent_, rhs.data, rhs.size );
     argumentCurrent_ += rhs.size;
 
     // zero pad to 4-byte boundary
-    unsigned long i = rhs.size;
+    std::size_t i = (std::size_t)rhs.size;
     while( i & 0x3 ){
         *argumentCurrent_++ = '\0';
         ++i;
